@@ -194,6 +194,54 @@ defmodule LlmCore.LLM.OpenAITest do
       refute_receive {:stub_request, _}, 100
     end
 
+    test "does not degrade on a 400 about another schema (a tool's)" do
+      url =
+        start_stub([
+          {400, rejection("Invalid schema for function 'lookup': 'items' is required")}
+        ])
+
+      assert {:error, %Error{message: message}} =
+               OpenAI.send("who?", stub_opts(url, response_format: {:json_schema, @schema}))
+
+      assert message =~ "Invalid schema for function"
+      assert_receive {:stub_request, _}
+      refute_receive {:stub_request, _}, 100
+    end
+
+    test "degrades when only the error's param names the response format" do
+      url =
+        start_stub([
+          {400,
+           %{"error" => %{"message" => "Unsupported value", "param" => "response_format.type"}}},
+          {200, completion(~s({"name":"Ada"}))}
+        ])
+
+      assert {:ok, response} =
+               OpenAI.send("who?", stub_opts(url, response_format: {:json_schema, @schema}))
+
+      assert response.metadata.response_format_mode == :json_object
+    end
+
+    test "a non-map schema is requested as plain JSON, with a warning" do
+      :persistent_term.erase({OpenAI, :non_map_schema_warned})
+      url = start_stub([{200, completion(~s({"name":"Ada"}))}])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, response} =
+                   OpenAI.send(
+                     "who?",
+                     stub_opts(url, response_format: {:json_schema, SomeModule})
+                   )
+
+          assert response.structured == %{"name" => "Ada"}
+        end)
+
+      assert log =~ "needs a JSON Schema map"
+      assert_receive {:stub_request, body}
+      assert body["response_format"] == %{"type" => "json_object"}
+    end
+
     test ":json sends json_object and decodes the reply" do
       url = start_stub([{200, completion(~s({"ok":true}))}])
 

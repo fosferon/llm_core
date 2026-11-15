@@ -111,10 +111,13 @@ defmodule LlmCore.LLM.OpenAI do
       `response_format: %{type: "json_schema", json_schema: %{name, schema, strict}}` (`strict`
       defaults to `true`; the name defaults to the schema's `title`, else `"structured_output"`)
     * `:json` (or `:json_object`) is sent as `response_format: %{type: "json_object"}`
+    * a `{:json_schema, schema}` whose schema is not a map (a module, say) cannot be sent; it is
+      requested as `:json`, with a warning logged once
 
-  If the endpoint answers 400 rejecting that format, the call is retried once with `json_object`
-  and the schema in a system message, and if that is rejected too, once more with the instruction
-  in the prompt only. The reply content is decoded (a surrounding Markdown code fence is tolerated)
+  If the endpoint answers 400 rejecting that format (its error message or `param` names the
+  response format, JSON schema/object or structured output), the call is retried once with
+  `json_object` and the schema in a system message, and if that is rejected too, once more with
+  the instruction in the prompt only. The reply content is decoded (a surrounding Markdown code fence is tolerated)
   into `Response.structured`, which is `nil` if it is not valid JSON;
   `Response.metadata.response_format_mode` records the mode that answered. Calls without
   `:response_format` are unchanged.
@@ -210,6 +213,14 @@ defmodule LlmCore.LLM.OpenAI do
     }
   end
 
+  # Only a JSON Schema map can be put on the wire. Any other schema (a module or
+  # a keyword list, which LlmCore.Structured can still validate against) is
+  # requested as plain JSON instead; say so once.
+  defp structured_request({:json_schema, schema, _schema_opts}) do
+    warn_non_map_schema_once(schema)
+    structured_request(:json)
+  end
+
   defp structured_request(format) when format in [:json, :json_object, "json", "json_object"],
     do: %{schema: nil, modes: [:json_object, :prompt]}
 
@@ -270,18 +281,25 @@ defmodule LlmCore.LLM.OpenAI do
     Map.update!(req_body, :messages, &[%{"role" => "system", "content" => text} | &1])
   end
 
-  # A 400 whose message is about the response format (or schema) means the
-  # endpoint does not support that mode; any other error is returned as is.
-  defp format_rejected?(%Error{details: details, message: message}) do
-    String.starts_with?(message || "", "API error 400:") and
-      Regex.match?(
-        ~r/response[_ ]format|json[_ ]schema|json[_ ]object|schema/i,
-        rejection_text(details, message)
-      )
+  # A 400 whose error message or `param` names the response format (or
+  # structured output) means the endpoint does not support that mode. Any
+  # other error, including a 400 about some other schema (a tool's, say), is
+  # returned as is.
+  @format_rejection ~r/response[_ ]?format|json[_ ]?schema|json[_ ]?object|structured/i
+
+  defp format_rejected?(%Error{message: "API error 400:" <> _, details: details}) do
+    details
+    |> rejection_fields()
+    |> Enum.any?(&(is_binary(&1) and Regex.match?(@format_rejection, &1)))
   end
 
-  defp rejection_text(details, message) when is_binary(details), do: details <> " " <> message
-  defp rejection_text(details, message), do: inspect(details) <> " " <> message
+  defp format_rejected?(_error), do: false
+
+  defp rejection_fields(%{"error" => %{} = error}), do: [error["message"], error["param"]]
+  defp rejection_fields(%{"error" => message}) when is_binary(message), do: [message]
+  defp rejection_fields(%{} = body), do: [body["message"], body["param"]]
+  defp rejection_fields(body) when is_binary(body), do: [body]
+  defp rejection_fields(_body), do: []
 
   defp structured_response(reply, model, mode) do
     {:ok, response} = build_ok_response(reply, model)
@@ -294,6 +312,20 @@ defmodule LlmCore.LLM.OpenAI do
 
     metadata = Map.put(response.metadata || %{}, :response_format_mode, mode)
     {:ok, %{response | structured: structured, metadata: metadata}}
+  end
+
+  defp warn_non_map_schema_once(schema) do
+    key = {__MODULE__, :non_map_schema_warned}
+
+    unless :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+
+      Logger.warning(
+        "LlmCore.LLM.OpenAI: response_format {:json_schema, schema} needs a JSON Schema map to send " <>
+          "the schema; got #{inspect(schema, limit: 5)}. Requesting plain JSON (json_object) instead. " <>
+          "Logged once."
+      )
+    end
   end
 
   # OpenAI requires the schema name to match ^[a-zA-Z0-9_-]{1,64}$.
