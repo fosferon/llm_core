@@ -2,6 +2,43 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.9.7 — 2026-11-15
+
+### Fixed
+
+- A configured `[memory] backend` (and the Hindsight settings derived from it) could silently revert to
+  `:hindsight_rest` and the built-in defaults. `LlmCore.Memory.Config`,
+  `LlmCore.Memory.Hindsight.Config` and `LlmCore.Executor.Control` keep their state in named ETS tables
+  that were created by whichever process touched them first; when that process was short-lived (a
+  `Task`, a mix task, a process that started the application by hand), the table and its contents were
+  destroyed when it exited. The same could drop a running CLI port's registration, so a HALT missed it.
+  The tables are now owned by a process started, with an heir, at the front of `LlmCore.Supervisor`,
+  before the boot-time config reload. If the owner restarts, the heir keeps the tables and their rows
+  and hands them back, so nothing has to be re-applied; if the owner and the heir die together, the
+  tables are recreated and the memory configuration is re-applied from the last loaded config (live CLI
+  port registrations are lost). While the supervisor runs, a caller that finds a table missing waits
+  about two seconds for the owner instead of creating the table itself, and then raises
+  `LlmCore.TableOwner.UnavailableError`. A table created before the application started is adopted with
+  its rows when the owner starts (a write that lands while the owner is replacing it can be lost); a
+  table of the same name that cannot be taken over (not public) makes the application fail to start with
+  a clear error. Without the application running the tables are still created on demand, as before. No
+  public API changes.
+- `LlmCore.LLM.OpenAI` ignored `:response_format` and never filled `Response.structured`, so structured
+  callers got nothing from OpenAI-compatible endpoints. `{:json_schema, schema}` (optionally with
+  `name:` and `strict:`) is now sent as `response_format: %{type: "json_schema", json_schema: %{name,
+  schema, strict}}` (`strict` defaults to `true`; the name to the schema's `title`, else
+  `"structured_output"`), and `:json` as `%{type: "json_object"}`. A schema that is not a map (a module,
+  say) cannot be sent; it is requested as `:json`, with a warning logged once. If the endpoint answers
+  400 rejecting the format (the error's message or `param` names the response format, a JSON
+  schema/object or structured output), the call is retried once with `json_object` and the schema in a
+  system message, then once with the instruction in the prompt only; it never retries further, and any
+  other error is returned at once. The reply is decoded into `Response.structured` (`nil` if it is not
+  JSON), and `metadata.response_format_mode` records the mode that answered. Calls without
+  `:response_format` are unchanged.
+- `LlmCore.Structured.JsonMode.decode/1` (and so `LlmCore.Structured.process/2`) now accepts JSON
+  wrapped in a Markdown code fence (` ```json ... ``` `). Content that is still invalid returns the same
+  `{:invalid_json, _}` error as before, for the content as received.
+
 ## 0.9.6 — 2026-11-12
 
 ### Security
