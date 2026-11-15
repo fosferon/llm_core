@@ -7,7 +7,9 @@ defmodule LlmCore.Application do
   def start(_type, _args) do
     children =
       [
-        # First: owns the named ETS tables the boot-time reload below writes to.
+        # First: own the named ETS tables the boot-time reload below writes to.
+        # The heir keeps them (rows intact) if the owner restarts.
+        LlmCore.TableOwner.Heir,
         LlmCore.TableOwner,
         LlmCore.Config.Store,
         {LlmCore.Agent.Registry, []},

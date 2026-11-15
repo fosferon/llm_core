@@ -17,8 +17,7 @@ defmodule LlmCore.Executor.Control do
   """
   @spec set_active_port(term(), port()) :: :ok
   def set_active_port(execution_id, port) when is_port(port) do
-    ensure_table()
-    :ets.insert(@table, {execution_id, port})
+    ets(fn -> :ets.insert(@table, {execution_id, port}) end)
     :ok
   end
 
@@ -27,8 +26,7 @@ defmodule LlmCore.Executor.Control do
   """
   @spec clear_active(term()) :: :ok
   def clear_active(execution_id) do
-    ensure_table()
-    :ets.delete(@table, execution_id)
+    ets(fn -> :ets.delete(@table, execution_id) end)
     :ok
   end
 
@@ -39,9 +37,7 @@ defmodule LlmCore.Executor.Control do
   """
   @spec lookup(term()) :: {:ok, port()} | :error
   def lookup(execution_id) do
-    ensure_table()
-
-    case :ets.lookup(@table, execution_id) do
+    case ets(fn -> :ets.lookup(@table, execution_id) end) do
       [{^execution_id, port}] -> {:ok, port}
       [] -> :error
     end
@@ -49,5 +45,5 @@ defmodule LlmCore.Executor.Control do
 
   # The table is owned by LlmCore.TableOwner while the application runs, so a
   # registration outlives the process that made it.
-  defp ensure_table, do: LlmCore.TableOwner.ensure(@table)
+  defp ets(fun), do: LlmCore.TableOwner.with_table(@table, fun)
 end

@@ -10,12 +10,7 @@ defmodule LlmCore.Memory.ConfigOwnershipTest do
   alias LlmCore.Memory.Hindsight.Config, as: HindsightConfig
 
   setup do
-    on_exit(fn ->
-      MemoryConfig.clear_runtime_override()
-      HindsightConfig.clear_runtime_override()
-    end)
-
-    :ok
+    LlmCore.Test.TableSnapshot.preserve()
   end
 
   test "memory backend set from a process that exits survives it" do

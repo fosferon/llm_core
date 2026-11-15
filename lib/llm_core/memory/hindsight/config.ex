@@ -166,8 +166,7 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec set_ui_override(String.t() | nil) :: :ok
   def set_ui_override(url) do
-    ensure_ets_table()
-    :ets.insert(@ets_table, {:ui_override_url, url})
+    ets(fn -> :ets.insert(@ets_table, {:ui_override_url, url}) end)
     :ok
   end
 
@@ -176,8 +175,7 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec clear_ui_override() :: :ok
   def clear_ui_override do
-    ensure_ets_table()
-    :ets.delete(@ets_table, :ui_override_url)
+    ets(fn -> :ets.delete(@ets_table, :ui_override_url) end)
     :ok
   end
 
@@ -186,15 +184,13 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec set_runtime_override(map()) :: :ok
   def set_runtime_override(map) when is_map(map) do
-    ensure_ets_table()
-
     overrides =
       map
       |> normalize_override_map()
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
       |> Map.new()
 
-    :ets.insert(@ets_table, {@runtime_override_key, overrides})
+    ets(fn -> :ets.insert(@ets_table, {@runtime_override_key, overrides}) end)
     :ok
   end
 
@@ -203,8 +199,7 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec clear_runtime_override() :: :ok
   def clear_runtime_override do
-    ensure_ets_table()
-    :ets.delete(@ets_table, @runtime_override_key)
+    ets(fn -> :ets.delete(@ets_table, @runtime_override_key) end)
     :ok
   end
 
@@ -213,8 +208,8 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec set_discovered_url(String.t() | nil) :: :ok
   def set_discovered_url(url) do
-    ensure_ets_table()
-    :ets.insert(@ets_table, {:discovered_url, url, System.monotonic_time(:millisecond)})
+    entry = {:discovered_url, url, System.monotonic_time(:millisecond)}
+    ets(fn -> :ets.insert(@ets_table, entry) end)
     :ok
   end
 
@@ -223,9 +218,7 @@ defmodule LlmCore.Memory.Hindsight.Config do
   """
   @spec get_discovered_url() :: String.t() | nil
   def get_discovered_url do
-    ensure_ets_table()
-
-    case :ets.lookup(@ets_table, :discovered_url) do
+    case ets(fn -> :ets.lookup(@ets_table, :discovered_url) end) do
       [{:discovered_url, url, _ts}] -> url
       _ -> nil
     end
@@ -259,12 +252,10 @@ defmodule LlmCore.Memory.Hindsight.Config do
 
   # The table is owned by LlmCore.TableOwner while the application runs, so
   # overrides outlive the process that set them.
-  defp ensure_ets_table, do: LlmCore.TableOwner.ensure(@ets_table)
+  defp ets(fun), do: LlmCore.TableOwner.with_table(@ets_table, fun)
 
   defp get_ui_override do
-    ensure_ets_table()
-
-    case :ets.lookup(@ets_table, :ui_override_url) do
+    case ets(fn -> :ets.lookup(@ets_table, :ui_override_url) end) do
       [{:ui_override_url, url}] -> {:ok, url}
       _ -> :not_set
     end
@@ -383,9 +374,7 @@ defmodule LlmCore.Memory.Hindsight.Config do
   end
 
   defp get_runtime_override do
-    ensure_ets_table()
-
-    case :ets.lookup(@ets_table, @runtime_override_key) do
+    case ets(fn -> :ets.lookup(@ets_table, @runtime_override_key) end) do
       [{@runtime_override_key, overrides}] -> overrides
       _ -> %{}
     end

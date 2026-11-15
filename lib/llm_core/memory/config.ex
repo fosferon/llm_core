@@ -33,16 +33,15 @@ defmodule LlmCore.Memory.Config do
   @spec set_runtime_override(map()) :: :ok | {:error, {:invalid_memory_backend, term()}}
   def set_runtime_override(config) when is_map(config) do
     with {:ok, backend} <- parse_backend(get_value(config, :backend)) do
-      ensure_ets_table()
-      :ets.insert(@ets_table, {@runtime_override_key, normalize_memory_config(config, backend)})
+      entry = {@runtime_override_key, normalize_memory_config(config, backend)}
+      ets(fn -> :ets.insert(@ets_table, entry) end)
       :ok
     end
   end
 
   @spec clear_runtime_override() :: :ok
   def clear_runtime_override do
-    ensure_ets_table()
-    :ets.delete(@ets_table, @runtime_override_key)
+    ets(fn -> :ets.delete(@ets_table, @runtime_override_key) end)
     :ok
   end
 
@@ -50,9 +49,7 @@ defmodule LlmCore.Memory.Config do
   def namespace(url, bank_id), do: {backend(), url, bank_id || "default"}
 
   defp runtime_config do
-    ensure_ets_table()
-
-    case :ets.lookup(@ets_table, @runtime_override_key) do
+    case ets(fn -> :ets.lookup(@ets_table, @runtime_override_key) end) do
       [{@runtime_override_key, config}] -> config
       _ -> %{}
     end
@@ -132,5 +129,5 @@ defmodule LlmCore.Memory.Config do
 
   # The table is owned by LlmCore.TableOwner while the application runs, so the
   # override outlives the process that set it.
-  defp ensure_ets_table, do: LlmCore.TableOwner.ensure(@ets_table)
+  defp ets(fun), do: LlmCore.TableOwner.with_table(@ets_table, fun)
 end
