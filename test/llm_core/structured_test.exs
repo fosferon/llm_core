@@ -22,6 +22,24 @@ defmodule LlmCore.StructuredTest do
     assert updated.metadata[:structured_format] == :json_schema
   end
 
+  test "json_schema format decodes JSON inside a Markdown code fence" do
+    for content <- ["```json\n{\"foo\": \"bar\"}\n```", "```\n{\"foo\": \"bar\"}\n```  "] do
+      response = Response.new(content: content, provider: :test)
+
+      assert {:ok, updated} = Structured.process({:ok, response}, {:json_schema, %{}})
+      assert updated.structured == %{"foo" => "bar"}
+    end
+  end
+
+  test "invalid JSON inside a fence keeps the error for the content as received" do
+    content = "```json\n{not json}\n```"
+    response = Response.new(content: content, provider: :test)
+
+    assert {:error,
+            {:structured_output_error, {:invalid_json, %Jason.DecodeError{data: ^content}}}} =
+             Structured.process({:ok, response}, {:json_schema, %{}})
+  end
+
   test "json_schema map schema enforces required keys" do
     response = Response.new(content: ~s({"foo": "bar"}), provider: :test)
     schema = %{required: ["foo"]}

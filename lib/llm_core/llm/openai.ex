@@ -34,6 +34,7 @@ defmodule LlmCore.LLM.OpenAI do
   @behaviour LlmCore.LLM.Provider
 
   alias LlmCore.LLM.{Response, Error, Messages}
+  alias LlmCore.Structured.JsonMode
   alias LlmCore.Tool.Codec
   require Logger
 
@@ -103,6 +104,20 @@ defmodule LlmCore.LLM.OpenAI do
   definitions are encoded into the request body. If the model responds
   with `finish_reason: "tool_calls"`, the returned `Response.tool_calls`
   will contain decoded `LlmToolkit.Tool.Call` structs.
+
+  `opts[:response_format]` requests structured output:
+
+    * `{:json_schema, schema}` or `{:json_schema, schema, name: ..., strict: ...}` is sent as
+      `response_format: %{type: "json_schema", json_schema: %{name, schema, strict}}` (`strict`
+      defaults to `true`; the name defaults to the schema's `title`, else `"structured_output"`)
+    * `:json` (or `:json_object`) is sent as `response_format: %{type: "json_object"}`
+
+  If the endpoint answers 400 rejecting that format, the call is retried once with `json_object`
+  and the schema in a system message, and if that is rejected too, once more with the instruction
+  in the prompt only. The reply content is decoded (a surrounding Markdown code fence is tolerated)
+  into `Response.structured`, which is `nil` if it is not valid JSON;
+  `Response.metadata.response_format_mode` records the mode that answered. Calls without
+  `:response_format` are unchanged.
   """
   @impl true
   @spec send(LlmCore.LLM.Provider.prompt(), keyword()) ::
@@ -124,8 +139,6 @@ defmodule LlmCore.LLM.OpenAI do
   defp do_send(prompt, opts, key) do
     model = Keyword.get(opts, :model, "gpt-4o")
     messages = Messages.normalize_chat(prompt)
-    url = completions_url(opts)
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     req_body =
       %{model: model, messages: messages}
@@ -133,30 +146,166 @@ defmodule LlmCore.LLM.OpenAI do
       |> maybe_put(:temperature, opts[:temperature])
       |> maybe_put_tools(opts[:tools])
 
-    headers = [
-      {"Authorization", "Bearer #{key}"},
-      {"Content-Type", "application/json"}
-    ]
+    request = %{
+      url: completions_url(opts),
+      timeout: Keyword.get(opts, :timeout, @default_timeout),
+      headers: [
+        {"Authorization", "Bearer #{key}"},
+        {"Content-Type", "application/json"}
+      ]
+    }
 
-    case Req.post(url,
+    case structured_request(opts[:response_format]) do
+      nil ->
+        with {:ok, body} <- post_completion(request, req_body) do
+          build_ok_response(body, model)
+        end
+
+      structured ->
+        send_structured(request, req_body, structured, model)
+    end
+  end
+
+  defp post_completion(request, req_body) do
+    case Req.post(request.url,
            json: req_body,
-           headers: headers,
-           receive_timeout: timeout,
+           headers: request.headers,
+           receive_timeout: request.timeout,
            compressed: true
          ) do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
-        build_ok_response(body, model)
+        {:ok, body}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        {:error,
-         Error.new(:provider_error,
-           message: "API error #{status}: #{error_message(body)}",
-           provider: :openai,
-           details: body
-         )}
+        {:error, provider_error(status, body)}
 
       {:error, exception} ->
         {:error, Error.new(:connection, message: Exception.message(exception), provider: :openai)}
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Structured output (response_format)
+  # ---------------------------------------------------------------------------
+  #
+  # `{:json_schema, schema}` / `{:json_schema, schema, opts}` is sent as the
+  # OpenAI `json_schema` response format; `:json` (or `:json_object`) as
+  # `json_object`. Not every OpenAI-compatible endpoint accepts these, so a
+  # 400 that rejects the format degrades, once per step and never in a loop:
+  #
+  #     json_schema -> json_object + schema in a system message -> prompt only
+  #
+  # Whatever mode succeeds, the reply content is decoded (tolerating a
+  # Markdown code fence) into `Response.structured`.
+
+  defp structured_request({:json_schema, schema}),
+    do: structured_request({:json_schema, schema, []})
+
+  defp structured_request({:json_schema, schema, schema_opts}) when is_map(schema) do
+    %{
+      schema: schema,
+      name: schema_name(Keyword.get(schema_opts, :name), schema),
+      strict: Keyword.get(schema_opts, :strict, true),
+      modes: [:json_schema, :json_object, :prompt]
+    }
+  end
+
+  defp structured_request(format) when format in [:json, :json_object, "json", "json_object"],
+    do: %{schema: nil, modes: [:json_object, :prompt]}
+
+  defp structured_request(_other), do: nil
+
+  defp send_structured(request, req_body, structured, model) do
+    structured.modes
+    |> Enum.with_index(1)
+    |> Enum.reduce_while(nil, fn {mode, step}, _acc ->
+      body = structured_body(req_body, mode, structured)
+      last? = step == length(structured.modes)
+
+      case post_completion(request, body) do
+        {:ok, reply} ->
+          {:halt, structured_response(reply, model, mode)}
+
+        {:error, %Error{} = error} ->
+          if not last? and format_rejected?(error) do
+            Logger.debug("OpenAI-compatible endpoint rejected #{mode} response format; degrading")
+            {:cont, {:error, error}}
+          else
+            {:halt, {:error, error}}
+          end
+      end
+    end)
+  end
+
+  defp structured_body(req_body, :json_schema, structured) do
+    Map.put(req_body, :response_format, %{
+      type: "json_schema",
+      json_schema: %{name: structured.name, schema: structured.schema, strict: structured.strict}
+    })
+  end
+
+  defp structured_body(req_body, :json_object, structured) do
+    req_body
+    |> Map.put(:response_format, %{type: "json_object"})
+    |> prepend_json_instruction(structured)
+  end
+
+  defp structured_body(req_body, :prompt, structured) do
+    prepend_json_instruction(req_body, structured)
+  end
+
+  defp prepend_json_instruction(req_body, %{schema: nil}) do
+    put_system_message(req_body, "Respond with a single JSON object and nothing else.")
+  end
+
+  defp prepend_json_instruction(req_body, %{schema: schema}) do
+    put_system_message(
+      req_body,
+      "Respond with a single JSON object and nothing else. " <>
+        "It must conform to this JSON Schema:\n" <> Jason.encode!(schema)
+    )
+  end
+
+  defp put_system_message(req_body, text) do
+    Map.update!(req_body, :messages, &[%{"role" => "system", "content" => text} | &1])
+  end
+
+  # A 400 whose message is about the response format (or schema) means the
+  # endpoint does not support that mode; any other error is returned as is.
+  defp format_rejected?(%Error{details: details, message: message}) do
+    String.starts_with?(message || "", "API error 400:") and
+      Regex.match?(
+        ~r/response[_ ]format|json[_ ]schema|json[_ ]object|schema/i,
+        rejection_text(details, message)
+      )
+  end
+
+  defp rejection_text(details, message) when is_binary(details), do: details <> " " <> message
+  defp rejection_text(details, message), do: inspect(details) <> " " <> message
+
+  defp structured_response(reply, model, mode) do
+    {:ok, response} = build_ok_response(reply, model)
+
+    structured =
+      case JsonMode.decode(response.content) do
+        {:ok, decoded} -> decoded
+        {:error, _reason} -> nil
+      end
+
+    metadata = Map.put(response.metadata || %{}, :response_format_mode, mode)
+    {:ok, %{response | structured: structured, metadata: metadata}}
+  end
+
+  # OpenAI requires the schema name to match ^[a-zA-Z0-9_-]{1,64}$.
+  defp schema_name(name, _schema) when is_binary(name) and name != "", do: sanitize_name(name)
+  defp schema_name(_name, %{"title" => title}) when is_binary(title), do: sanitize_name(title)
+  defp schema_name(_name, %{title: title}) when is_binary(title), do: sanitize_name(title)
+  defp schema_name(_name, _schema), do: "structured_output"
+
+  defp sanitize_name(name) do
+    case name |> String.replace(~r/[^A-Za-z0-9_-]+/, "_") |> String.slice(0, 64) do
+      "" -> "structured_output"
+      sanitized -> sanitized
     end
   end
 
