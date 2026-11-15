@@ -348,8 +348,10 @@ it and no warning will be logged.
 
 ### Startup timing
 
-The supervision tree starts `Config.Store` and `Agent.Registry` before loading
-TOML configuration. During `init`, the registry sees an empty store and
+The supervision tree starts `TableOwner` (which owns the ETS tables holding the
+memory backend selection, the Hindsight overrides and the active CLI ports, with
+`TableOwner.Heir` keeping them if it restarts), then `Config.Store` and
+`Agent.Registry`, before loading TOML configuration. During `init`, the registry sees an empty store and
 populates itself from a hardcoded fallback list. Immediately after supervision
 startup, `reload_providers/0` loads the full TOML chain (including project-level
 overrides) and sends a sync message to the registry. By the time any consumer

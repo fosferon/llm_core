@@ -386,7 +386,9 @@ lib/
 
 ```
 LlmCore.Supervisor (one_for_one)
-├── LlmCore.Config.Store                 (ETS owner)
+├── LlmCore.TableOwner.Heir              (inherits the tables below if their owner dies)
+├── LlmCore.TableOwner                   (owns memory, Hindsight and execution-port ETS tables)
+├── LlmCore.Config.Store                 (routing/provider config ETS store)
 ├── LlmCore.Agent.Registry               (GenServer)
 ├── LlmCore.Router                       (GenServer)
 ├── LlmCore.Config.Watcher               (GenServer, optional)
