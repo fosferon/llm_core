@@ -951,6 +951,20 @@ defmodule LlmCore.Config.Loader do
 
   defp normalize_route_value(value), do: value
 
+  @doc false
+  # Re-applies the memory configuration from the last loaded config, if any.
+  # Used by LlmCore.TableOwner when its tables had to be recreated empty.
+  @spec reapply_memory_config() :: :ok | {:error, term()}
+  def reapply_memory_config do
+    case Store.fetch(:config, :raw) do
+      {:ok, config} when is_map(config) -> apply_memory_config(config)
+      _ -> :ok
+    end
+  rescue
+    # The store is not running (first boot, or the application is stopping).
+    ArgumentError -> :ok
+  end
+
   defp apply_memory_config(config) do
     memory =
       case Map.get(config, "memory", %{}) do

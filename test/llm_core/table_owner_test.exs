@@ -48,6 +48,58 @@ defmodule LlmCore.TableOwnerTest do
         assert :ets.info(table, :owner) == new
       end
     end
+
+    test "after the owner and heir die together, the memory config is re-applied" do
+      # Another test may have left no loaded config in the store; work either way.
+      previous = LlmCore.Config.Store.fetch(:config, :raw)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, raw} -> LlmCore.Config.Store.put(:config, :raw, raw)
+          {:error, :not_found} -> :ets.delete(:llm_core_config, {:config, :raw})
+        end
+      end)
+
+      raw =
+        case previous do
+          {:ok, raw} -> raw
+          {:error, :not_found} -> %{}
+        end
+
+      LlmCore.Config.Store.put(
+        :config,
+        :raw,
+        Map.put(raw, "memory", %{"backend" => "foresight_http"})
+      )
+
+      old_owner = Process.whereis(TableOwner)
+      old_heir = Process.whereis(Heir)
+
+      # Hold the supervisor so neither can be restarted before both are dead.
+      :sys.suspend(LlmCore.Supervisor)
+
+      try do
+        for pid <- [old_heir, old_owner] do
+          ref = Process.monitor(pid)
+          Process.exit(pid, :kill)
+          assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
+        end
+
+        assert :ets.whereis(:llm_core_memory_config) == :undefined
+      after
+        :sys.resume(LlmCore.Supervisor)
+      end
+
+      new_owner = wait_for_restart(TableOwner, old_owner)
+      new_heir = Process.whereis(Heir)
+
+      assert MemoryConfig.backend() == :foresight_http
+
+      for table <- TableOwner.tables() do
+        assert :ets.info(table, :owner) == new_owner
+        assert :ets.info(table, :heir) == new_heir
+      end
+    end
   end
 
   describe "application boot" do
@@ -219,6 +271,142 @@ defmodule LlmCore.TableOwnerTest do
       new_heir = wait_for_restart(heir, old_heir)
       assert eventually(fn -> :ets.info(table, :heir) == new_heir end)
     end
+
+    test "a restarted heir is registered before the owner can die", names do
+      %{table: table, owner: owner, heir: heir} = names
+      old_heir = start_supervised!({Heir, name: heir, owner: owner})
+      old_owner = start_supervised!({TableOwner, name: owner, tables: [table], heir: heir})
+      :ets.insert(table, {:k, :kept})
+
+      ref = Process.monitor(old_heir)
+      Process.exit(old_heir, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^old_heir, :killed}, 1_000
+      new_heir = wait_for_restart(heir, old_heir)
+
+      # No waiting for an asynchronous re-point: the heir's init did it.
+      assert :ets.info(table, :heir) == new_heir
+
+      ref = Process.monitor(old_owner)
+      Process.exit(old_owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^old_owner, :killed}, 1_000
+
+      new_owner = wait_for_restart(owner, old_owner)
+      assert :ets.info(table, :owner) == new_owner
+      assert :ets.lookup(table, :k) == [{:k, :kept}]
+    end
+
+    test "handing the tables back to a dead owner does not kill the heir", names do
+      %{table: table, owner: owner, heir: heir} = names
+      heir_pid = start_unlinked(Heir, name: heir, owner: owner)
+      owner_pid = start_unlinked(TableOwner, name: owner, tables: [table], heir: heir)
+      :ets.insert(table, {:k, :kept})
+
+      kill(owner_pid)
+      assert eventually(fn -> :ets.info(table, :owner) == heir_pid end)
+
+      assert Heir.reclaim(heir_pid, owner_pid) == :ok
+
+      assert Process.alive?(heir_pid)
+      assert :ets.info(table, :owner) == heir_pid
+      assert :ets.lookup(table, :k) == [{:k, :kept}]
+
+      # It still hands them to a live owner afterwards.
+      new_owner = start_unlinked(TableOwner, name: owner, tables: [table], heir: heir)
+      assert :ets.info(table, :owner) == new_owner
+      assert :ets.lookup(table, :k) == [{:k, :kept}]
+    end
+
+    test "if the heir dies holding the tables, a restarted pair recreates them and reports the loss",
+         names do
+      %{table: table, owner: owner, heir: heir} = names
+      test_pid = self()
+      lost = fn -> send(test_pid, :tables_lost) end
+
+      heir_pid = start_unlinked(Heir, name: heir, owner: owner)
+
+      owner_pid =
+        start_unlinked(TableOwner, name: owner, tables: [table], heir: heir, on_tables_lost: lost)
+
+      # First start: the table is new, which counts as lost (nothing to restore).
+      assert_receive :tables_lost
+      :ets.insert(table, {:k, :gone})
+
+      kill(owner_pid)
+      assert eventually(fn -> :ets.info(table, :owner) == heir_pid end)
+      kill(heir_pid)
+      assert :ets.whereis(table) == :undefined
+
+      new_heir = start_unlinked(Heir, name: heir, owner: owner)
+
+      new_owner =
+        start_unlinked(TableOwner, name: owner, tables: [table], heir: heir, on_tables_lost: lost)
+
+      assert_receive :tables_lost
+      assert :ets.info(table, :owner) == new_owner
+      assert :ets.info(table, :heir) == new_heir
+      assert :ets.tab2list(table) == []
+    end
+
+    test "a table it cannot take over fails start with a clear error", names do
+      %{table: table, owner: owner} = names
+      test_pid = self()
+
+      holder =
+        spawn(fn ->
+          :ets.new(table, [:set, :protected, :named_table])
+          send(test_pid, :created)
+          receive do: (:finish -> :ok)
+        end)
+
+      on_exit(fn -> Process.exit(holder, :kill) end)
+      assert_receive :created
+
+      Process.flag(:trap_exit, true)
+
+      assert {:error, {%TableOwner.UnavailableError{} = error, _stack}} =
+               TableOwner.start_link(name: owner, tables: [table], heir: nil)
+
+      assert Exception.message(error) =~ "cannot be taken over"
+      assert :ets.info(table, :owner) == holder
+    end
+
+    test "while the supervisor is alive, a caller gets an error, not the table, after the wait",
+         names do
+      %{table: table, owner: owner, supervisor: supervisor} = names
+      Process.register(self(), supervisor)
+
+      started = System.monotonic_time(:millisecond)
+
+      {caller, ref} =
+        spawn_monitor(fn ->
+          exit(TableOwner.ensure(table, owner: owner, supervisor: supervisor))
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^caller, {:error, _reason}}, 4_000
+      elapsed = System.monotonic_time(:millisecond) - started
+
+      assert elapsed >= 2_000 and elapsed < 3_000
+      assert :ets.whereis(table) == :undefined
+
+      assert_raise TableOwner.UnavailableError, fn ->
+        TableOwner.with_table(table, fn -> :ets.insert(table, {:k, 1}) end,
+          owner: owner,
+          supervisor: supervisor
+        )
+      end
+    end
+  end
+
+  defp start_unlinked(module, opts) do
+    {:ok, pid} = GenServer.start(module, opts, name: Keyword.fetch!(opts, :name))
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  defp kill(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 1_000
   end
 
   defp spawn_table_holder(table, rows) do

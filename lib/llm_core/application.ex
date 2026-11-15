@@ -10,7 +10,7 @@ defmodule LlmCore.Application do
         # First: own the named ETS tables the boot-time reload below writes to.
         # The heir keeps them (rows intact) if the owner restarts.
         LlmCore.TableOwner.Heir,
-        LlmCore.TableOwner,
+        {LlmCore.TableOwner, on_tables_lost: {LlmCore.Config.Loader, :reapply_memory_config, []}},
         LlmCore.Config.Store,
         {LlmCore.Agent.Registry, []},
         LlmCore.Router
