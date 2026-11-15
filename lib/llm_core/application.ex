@@ -7,6 +7,8 @@ defmodule LlmCore.Application do
   def start(_type, _args) do
     children =
       [
+        # First: owns the named ETS tables the boot-time reload below writes to.
+        LlmCore.TableOwner,
         LlmCore.Config.Store,
         {LlmCore.Agent.Registry, []},
         LlmCore.Router

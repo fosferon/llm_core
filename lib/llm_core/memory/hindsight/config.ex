@@ -257,11 +257,9 @@ defmodule LlmCore.Memory.Hindsight.Config do
 
   defp legacy_sources?, do: LlmCore.Memory.Config.backend() == :hindsight_rest
 
-  defp ensure_ets_table do
-    if :ets.whereis(@ets_table) == :undefined do
-      :ets.new(@ets_table, [:named_table, :set, :public])
-    end
-  end
+  # The table is owned by LlmCore.TableOwner while the application runs, so
+  # overrides outlive the process that set them.
+  defp ensure_ets_table, do: LlmCore.TableOwner.ensure(@ets_table)
 
   defp get_ui_override do
     ensure_ets_table()

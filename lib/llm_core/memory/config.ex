@@ -130,9 +130,7 @@ defmodule LlmCore.Memory.Config do
     ]
   end
 
-  defp ensure_ets_table do
-    if :ets.whereis(@ets_table) == :undefined do
-      :ets.new(@ets_table, [:named_table, :set, :public])
-    end
-  end
+  # The table is owned by LlmCore.TableOwner while the application runs, so the
+  # override outlives the process that set it.
+  defp ensure_ets_table, do: LlmCore.TableOwner.ensure(@ets_table)
 end

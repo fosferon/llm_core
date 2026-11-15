@@ -47,11 +47,7 @@ defmodule LlmCore.Executor.Control do
     end
   end
 
-  defp ensure_table do
-    if :ets.whereis(@table) == :undefined do
-      :ets.new(@table, [:set, :public, :named_table])
-    end
-
-    :ok
-  end
+  # The table is owned by LlmCore.TableOwner while the application runs, so a
+  # registration outlives the process that made it.
+  defp ensure_table, do: LlmCore.TableOwner.ensure(@table)
 end
