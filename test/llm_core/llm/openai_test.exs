@@ -208,6 +208,30 @@ defmodule LlmCore.LLM.OpenAITest do
       refute_receive {:stub_request, _}, 100
     end
 
+    test "does not degrade on a 400 that only says \"unstructured\"" do
+      url = start_stub([{400, rejection("unstructured content blocks are not allowed here")}])
+
+      assert {:error, %Error{message: message}} =
+               OpenAI.send("who?", stub_opts(url, response_format: {:json_schema, @schema}))
+
+      assert message =~ "unstructured"
+      assert_receive {:stub_request, _}
+      refute_receive {:stub_request, _}, 100
+    end
+
+    test "degrades on a 400 that names structured output" do
+      url =
+        start_stub([
+          {400, rejection("This model does not support structured output")},
+          {200, completion(~s({"name":"Ada"}))}
+        ])
+
+      assert {:ok, response} =
+               OpenAI.send("who?", stub_opts(url, response_format: {:json_schema, @schema}))
+
+      assert response.metadata.response_format_mode == :json_object
+    end
+
     test "degrades when only the error's param names the response format" do
       url =
         start_stub([

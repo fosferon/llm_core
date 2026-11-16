@@ -24,6 +24,39 @@ defmodule LlmCore.Config.LoaderTest do
     :ok
   end
 
+  describe "reapply_memory_config/0" do
+    setup do
+      previous = Store.fetch(:config, :raw)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, raw} -> Store.put(:config, :raw, raw)
+          {:error, :not_found} -> :ets.delete(:llm_core_config, {:config, :raw})
+        end
+      end)
+
+      :ok
+    end
+
+    test "re-applies the memory section of the last loaded config" do
+      Store.put(:config, :raw, %{"memory" => %{"backend" => "foresight_http"}})
+
+      assert :ok = Loader.reapply_memory_config()
+      assert MemoryConfig.backend() == :foresight_http
+    end
+
+    test "is a no-op when no config has been loaded" do
+      :ets.delete(:llm_core_config, {:config, :raw})
+      assert :ok = Loader.reapply_memory_config()
+    end
+
+    test "returns the error from applying an invalid config instead of swallowing it" do
+      Store.put(:config, :raw, %{"memory" => %{"backend" => "bogus"}})
+
+      assert {:error, {:invalid_memory_backend, "bogus"}} = Loader.reapply_memory_config()
+    end
+  end
+
   test "load_routing returns error when file missing" do
     assert {:error, :not_found} = Loader.load_routing(path: temp_path("missing.yml"))
   end

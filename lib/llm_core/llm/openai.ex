@@ -285,7 +285,7 @@ defmodule LlmCore.LLM.OpenAI do
   # structured output) means the endpoint does not support that mode. Any
   # other error, including a 400 about some other schema (a tool's, say), is
   # returned as is.
-  @format_rejection ~r/response[_ ]?format|json[_ ]?schema|json[_ ]?object|structured/i
+  @format_rejection ~r/response[_ ]?format|json[_ ]?schema|json[_ ]?object|structured[ _]output/i
 
   defp format_rejected?(%Error{message: "API error 400:" <> _, details: details}) do
     details

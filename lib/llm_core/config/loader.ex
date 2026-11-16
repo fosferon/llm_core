@@ -956,13 +956,17 @@ defmodule LlmCore.Config.Loader do
   # Used by LlmCore.TableOwner when its tables had to be recreated empty.
   @spec reapply_memory_config() :: :ok | {:error, term()}
   def reapply_memory_config do
-    case Store.fetch(:config, :raw) do
+    case fetch_loaded_config() do
       {:ok, config} when is_map(config) -> apply_memory_config(config)
       _ -> :ok
     end
+  end
+
+  defp fetch_loaded_config do
+    Store.fetch(:config, :raw)
   rescue
     # The store is not running (first boot, or the application is stopping).
-    ArgumentError -> :ok
+    ArgumentError -> {:error, :store_not_running}
   end
 
   defp apply_memory_config(config) do

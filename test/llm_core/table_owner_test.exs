@@ -320,7 +320,11 @@ defmodule LlmCore.TableOwnerTest do
          names do
       %{table: table, owner: owner, heir: heir} = names
       test_pid = self()
-      lost = fn -> send(test_pid, :tables_lost) end
+
+      lost = fn ->
+        send(test_pid, :tables_lost)
+        :ok
+      end
 
       heir_pid = start_unlinked(Heir, name: heir, owner: owner)
 
@@ -345,6 +349,31 @@ defmodule LlmCore.TableOwnerTest do
       assert :ets.info(table, :owner) == new_owner
       assert :ets.info(table, :heir) == new_heir
       assert :ets.tab2list(table) == []
+    end
+
+    test "a re-apply callback that does not return :ok is logged, not ignored", names do
+      %{table: table, owner: owner} = names
+
+      for {callback, expected} <- [
+            {fn -> {:error, :boom} end, "{:error, :boom}"},
+            {fn -> raise "kaput" end, "kaput"}
+          ] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            pid =
+              start_unlinked(TableOwner,
+                name: owner,
+                tables: [table],
+                heir: nil,
+                on_tables_lost: callback
+              )
+
+            kill(pid)
+          end)
+
+        assert log =~ "re-applying state failed"
+        assert log =~ expected
+      end
     end
 
     test "a table it cannot take over fails start with a clear error", names do
@@ -431,7 +460,10 @@ defmodule LlmCore.TableOwnerTest do
              is_pid(pid) and pid != old
            end)
 
-    Process.whereis(name)
+    # The name is registered before init/1 runs; wait for init to finish.
+    pid = Process.whereis(name)
+    :sys.get_state(pid)
+    pid
   end
 
   defp eventually(fun, attempts \\ 100) do

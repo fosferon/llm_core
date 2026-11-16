@@ -88,7 +88,8 @@ defmodule LlmCore.TableOwner do
     * `:tables` — table names to own
     * `:heir` — registered name of the heir process, or `nil` for none
     * `:on_tables_lost` — `{module, function, args}` or a 0-arity fun, called
-      from `init/1` when a table had to be created empty; errors are logged
+      from `init/1` when a table had to be created empty; anything but `:ok`
+      (a return value, raise or exit) is logged
     * `:after_adopt_copy` — `fun/1` called with the table name after adoption
       has copied a foreign table's rows (a test seam)
   """
@@ -323,9 +324,14 @@ defmodule LlmCore.TableOwner do
   defp run_tables_lost(nil), do: :ok
 
   defp run_tables_lost(callback) do
-    case callback do
-      {m, f, a} -> apply(m, f, a)
-      fun when is_function(fun, 0) -> fun.()
+    result =
+      case callback do
+        {m, f, a} -> apply(m, f, a)
+        fun when is_function(fun, 0) -> fun.()
+      end
+
+    unless result == :ok do
+      Logger.warning("table owner: re-applying state failed: #{inspect(result)}")
     end
   rescue
     error -> Logger.warning("table owner: re-applying state failed: #{Exception.message(error)}")
