@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.9.8 — 2026-12-07
+
+### Fixed
+
+- `LlmCore.LLM.Anthropic` ignored a per-call `:api_key`: `send/2` and `stream/2` always built the
+  `x-api-key` header from the global `ANTHROPIC_API_KEY` lookup. A host sending a request to its own
+  Anthropic-compatible endpoint with that endpoint's key got an authentication error when no global key
+  was set, and, worse, had the global Anthropic key sent to that endpoint when one was. The per-call key
+  now wins, as it already did in `LlmCore.LLM.OpenAI`; without one, the global lookup is used as before.
+  No public API changes.
+
 ## 0.9.7 — 2026-11-15
 
 ### Fixed

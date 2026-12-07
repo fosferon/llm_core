@@ -1,7 +1,7 @@
 defmodule LlmCore.MixProject do
   use Mix.Project
 
-  @version "0.9.7"
+  @version "0.9.8"
   @source_url "https://github.com/fosferon/llm_core"
 
   def project do

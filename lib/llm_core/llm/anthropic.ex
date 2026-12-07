@@ -81,7 +81,7 @@ defmodule LlmCore.LLM.Anthropic do
   @spec send(LlmCore.LLM.Provider.prompt(), keyword()) ::
           {:ok, LlmCore.LLM.Response.t()} | {:error, LlmCore.LLM.Error.t()}
   def send(prompt, opts \\ []) do
-    with {:ok, api_key} <- fetch_api_key() do
+    with {:ok, api_key} <- fetch_api_key(opts) do
       do_send(prompt, opts, api_key)
     end
   end
@@ -121,7 +121,7 @@ defmodule LlmCore.LLM.Anthropic do
   @spec stream(LlmCore.LLM.Provider.prompt(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, LlmCore.LLM.Error.t()}
   def stream(prompt, opts \\ []) do
-    with {:ok, api_key} <- fetch_api_key() do
+    with {:ok, api_key} <- fetch_api_key(opts) do
       payload =
         prompt
         |> build_payload(opts)
@@ -513,8 +513,11 @@ defmodule LlmCore.LLM.Anthropic do
   defp text_from_block(%{"type" => "text", "text" => text}) when is_binary(text), do: text
   defp text_from_block(_), do: nil
 
-  defp fetch_api_key do
-    case api_key() do
+  # A per-call `:api_key` wins over the global lookup, as in the OpenAI module:
+  # a host that sends one request to its own Anthropic-compatible endpoint with
+  # that endpoint's key must never have the global ANTHROPIC_API_KEY sent there.
+  defp fetch_api_key(opts) do
+    case present_key(opts[:api_key]) || api_key() do
       nil ->
         {:error,
          Error.new(:authentication,
@@ -526,6 +529,9 @@ defmodule LlmCore.LLM.Anthropic do
         {:ok, key}
     end
   end
+
+  defp present_key(key) when is_binary(key) and key != "", do: key
+  defp present_key(_key), do: nil
 
   defp api_key do
     LlmCore.Credentials.lookup("ANTHROPIC_API_KEY") ||
